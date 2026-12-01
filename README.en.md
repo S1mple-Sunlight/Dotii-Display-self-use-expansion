@@ -54,6 +54,14 @@ Keep the extracted directory structure intact. Do not move or run `DotiiBridge.e
 
 ## Features
 
+In this source build, open **Motion sensor** and turn on **Enable page**. After a device running the matching firmware syncs, press Button A to cycle to the QMI8658 page for X, Y and Z acceleration (g) and angular velocity (°/s). The device remembers the setting and works offline. Sampling stops when you leave the page or turn off the display. Unavailable readings appear as `--`.
+
+**Calibrate the motion sensor**
+
+1. On the device, tap **Calibrate → Six-face calibration**. Rest the device with each of its three axes pointing up and down, in any order. A stand can steady the round case. Hold each pose for about 3 seconds. The device automatically records each face, including face down. Movement restarts the count, and the screen lists the remaining directions.
+2. Tap **Save calibration** after all six faces. This saves accelerometer bias and scale and gyroscope zero-rate bias on all three axes. To correct just the stationary gyro readings, choose **Gyroscope only**, rest the device in any orientation for about 5 seconds, then save. Existing accelerometer calibration stays active.
+3. Swipe right and check that stationary angular velocity is close to 0 °/s and acceleration magnitude is close to 1 g. Calibration survives a reboot. Swiping right during capture discards the attempt. To clear the saved coefficients, tap **Calibrate → Restore raw readings → Confirm reset**.
+
 - **Codex status**: usage limits, usage, and task status from official interfaces. Swipe left on the screen to view detailed conversation information.
 - **Bambu printing status**: 3D printer progress over the local network. Swipe left on the screen to view temperatures, filament, and other details, with camera images where supported.
 - **Custom screen**: edit text, colors, images, and rings, then sync to Dotii.

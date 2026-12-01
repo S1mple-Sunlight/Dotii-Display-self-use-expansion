@@ -8,6 +8,8 @@ idf_component_register(
         "device_config.c"
         "ble_bridge.c"
         "board_input.c"
+        "board_imu.c"
+        "imu_calibration.c"
         "state_ui.c"
         "generated/ui_font_detail_20.c"
         "generated/ui_font_fixed_20.c"

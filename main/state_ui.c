@@ -8,6 +8,8 @@
 #include "app_state.h"
 #include "ble_bridge.h"
 #include "board_input.h"
+#include "board_imu.h"
+#include "imu_calibration.h"
 #include "bsp/display.h"
 #include "connectivity.h"
 #include "device_config.h"
@@ -42,7 +44,8 @@ LV_FONT_DECLARE(ui_font_fixed_20);
 #define COLOR_BAMBU 0x00AE42
 #define COLOR_WARNING 0xF2C66D
 #define COLOR_DANGER 0xFF766F
-#define PAGE_COUNT 4
+#define IMU_PAGE 4
+#define PAGE_COUNT 5
 #define TITLE_HEIGHT 30
 #define DISPLAY_ANGLE_DEFAULT_TENTHS 840
 #define DISPLAY_ANGLE_MIN_TENTHS 800
@@ -69,6 +72,22 @@ static lv_obj_t *s_bambu_main;
 static lv_obj_t *s_bambu_detail;
 static lv_obj_t *s_custom;
 static lv_obj_t *s_dotii;
+static lv_obj_t *s_imu;
+static lv_obj_t *s_imu_accel[3];
+static lv_obj_t *s_imu_gyro[3];
+static lv_obj_t *s_imu_waiting;
+static lv_obj_t *s_imu_quick;
+static bool s_imu_enabled;
+static lv_obj_t *s_imu_cal;
+static lv_obj_t *s_cal_hint, *s_cal_progress, *s_cal_faces;
+static lv_obj_t *s_cal_buttons[3], *s_cal_labels[3];
+typedef enum { CAL_MENU, CAL_CAPTURE, CAL_REVIEW, CAL_RESET_CONFIRM } cal_view_t;
+static cal_view_t s_cal_view;
+static bool s_cal_six;
+static uint32_t s_cal_last_progress;
+static unsigned s_cal_seen_faces;
+static const char *s_cal_notice;
+static bool s_cal_wake_press;
 static lv_obj_t *s_control;
 static lv_obj_t *s_settings;
 static lv_obj_t *s_power;
@@ -201,6 +220,7 @@ static void screen_off(void);
 static void screen_wake(void);
 static bool enter_screen_saver(void);
 static bool exit_screen_saver(void);
+static void sync_imu_sampling(void);
 static lv_obj_t *make_label(lv_obj_t *parent, const char *text,
                             const lv_font_t *font, uint32_t text_color);
 
@@ -377,6 +397,7 @@ static void load_screen_with_transition(lv_obj_t *screen, transition_t transitio
     transition = TRANSITION_DIRECT;
 
     s_current = screen;
+    sync_imu_sampling();
     s_last_activity = lv_tick_get();
     s_screen_load_pending = true;
     s_pending_screen = screen;
@@ -441,6 +462,7 @@ static void return_from_current(void)
 {
     if (s_current == s_detail) load_screen(enabled_return_screen(page_screen(0)), false);
     else if (s_current == s_bambu_detail) load_screen(enabled_return_screen(s_bambu_main), false);
+    else if (s_current == s_imu_cal) load_screen(enabled_return_screen(s_imu), false);
     else if (s_current == s_settings) load_screen(first_enabled_screen(), false);
     else if (s_current == s_power) load_screen(enabled_return_screen(s_before_power), false);
 }
@@ -512,13 +534,15 @@ static void screen_off(void)
     if (!s_screen_on) return;
     bsp_display_brightness_set(0);
     s_screen_on = false;
+    sync_imu_sampling();
 }
 
 static void screen_wake(void)
 {
     if (s_screen_on) return;
-    bsp_display_brightness_set(s_brightness);
     s_screen_on = true;
+    sync_imu_sampling();
+    bsp_display_brightness_set(s_brightness);
     s_last_activity = lv_tick_get();
 }
 
@@ -574,6 +598,8 @@ static void load_persisted_settings(void)
 {
     nvs_handle_t handle;
     if (nvs_open("display_ui", NVS_READONLY, &handle) != ESP_OK) return;
+    uint8_t imu_enabled = 0;
+    s_imu_enabled = nvs_get_u8(handle, "imu_enabled", &imu_enabled) == ESP_OK && imu_enabled == 1;
     if (nvs_get_u32(handle, "sleep_sec", &s_sleep_timeout_seconds) != ESP_OK) {
         static const uint32_t legacy_seconds[] = {5, 10, 30, 60, 300, 0, 300};
         uint8_t legacy_option = 4;
@@ -822,6 +848,7 @@ static void make_reset_metric(lv_obj_t *parent, int x)
 
 static bool page_enabled(uint8_t page)
 {
+    if (page == IMU_PAGE) return s_imu_enabled;
     if (!s_snapshot.valid) return page < 2;
     if (page == 0) return s_snapshot.codex_enabled;
     if (page == 1) return s_snapshot.bambu_enabled;
@@ -831,6 +858,7 @@ static bool page_enabled(uint8_t page)
 
 static lv_obj_t *page_screen(uint8_t page)
 {
+    if (page == IMU_PAGE) return s_imu;
     if (page == 0) return s_snapshot.codex_ui_dual_limit ? s_plus_main : s_main;
     if (page == 1) return s_bambu_main;
     if (page == 2) return s_custom;
@@ -851,18 +879,19 @@ static bool screen_enabled(lv_obj_t *screen)
     if (screen == s_bambu_main || screen == s_bambu_detail) return page_enabled(1);
     if (screen == s_custom) return page_enabled(2);
     if (screen == s_dotii) return page_enabled(3);
+    if (screen == s_imu || screen == s_imu_cal) return page_enabled(IMU_PAGE);
     return true;
 }
 
 static lv_obj_t *enabled_return_screen(lv_obj_t *screen)
 {
-    if (screen == s_main || screen == s_plus_main) return page_screen(0);
+    if (screen == s_main || screen == s_plus_main) screen = page_screen(0);
     return screen != NULL && screen_enabled(screen) ? screen : first_enabled_screen();
 }
 
 static void update_page_dots(void)
 {
-    static const uint32_t active_colors[PAGE_COUNT] = {COLOR_BLUE, COLOR_BAMBU, COLOR_WARNING, COLOR_CYAN};
+    static const uint32_t active_colors[PAGE_COUNT] = {COLOR_BLUE, COLOR_BAMBU, COLOR_WARNING, COLOR_CYAN, COLOR_ORANGE};
     for (uint8_t row = 0; row < PAGE_COUNT; ++row) {
         int total_width = 0;
         uint8_t count = 0;
@@ -1864,11 +1893,220 @@ static void build_dotii(void)
     render_dotii_expression();
 }
 
+static void show_imu_value(lv_obj_t *label, const char *text)
+{
+    if (strcmp(lv_label_get_text(label), text) != 0) lv_label_set_text(label, text);
+}
+
+static void cal_menu(const char *notice)
+{
+    imu_cal_cancel();
+    s_cal_view = CAL_MENU;
+    s_cal_notice = notice;
+}
+
+static void show_cal_button(int index, const char *caption)
+{
+    lv_obj_set_flag(s_cal_buttons[index], LV_OBJ_FLAG_HIDDEN, caption == NULL);
+    if (caption) show_imu_value(s_cal_labels[index], ui_tr(caption));
+}
+
+static void refresh_calibration(bool valid, const board_imu_sample_t *raw)
+{
+    const char *hint = NULL;
+    char progress[48] = "", faces[48] = "";
+    if (s_cal_view == CAL_CAPTURE) {
+        imu_cal_progress_t p = imu_cal_collect(valid ? raw : NULL);
+        if (p.faces != s_cal_seen_faces) {
+            s_cal_seen_faces = p.faces;
+            s_cal_last_progress = lv_tick_get();
+        }
+        if (p.status == IMU_CAL_READY) {
+            s_cal_view = CAL_REVIEW;
+            s_last_activity = lv_tick_get();
+        } else if (p.status == IMU_CAL_INVALID) {
+            cal_menu("各面误差过大，请重新采集");
+            s_last_activity = lv_tick_get();
+        } else if (lv_tick_elaps(s_cal_last_progress) >= 60000) {
+            cal_menu("采集超时，请重试");
+            s_last_activity = lv_tick_get();
+        } else {
+            if (!valid) hint = "等待传感器数据";
+            else if (p.status == IMU_CAL_OUT_OF_RANGE) hint = "读数超出校准范围";
+            else if (p.status == IMU_CAL_NEXT) hint = "此面已记录，请换一面";
+            else if (p.status == IMU_CAL_HOLD) hint = "保持静止";
+            else hint = s_cal_six ? "让一根轴竖直并保持静止" : "放稳设备，保持静止";
+            snprintf(progress, sizeof(progress), "%u / %u", p.count, p.target);
+            if (s_cal_six) {
+                static const char *const names[] = {" +X", " -X", " +Y", " -Y", " +Z", " -Z"};
+                strlcpy(faces, ui_tr("待采集"), sizeof(faces));
+                for (int i = 0; i < 6; ++i)
+                    if (!(p.faces & (1U << i))) strlcat(faces, names[i], sizeof(faces));
+            }
+        }
+    }
+    switch (s_cal_view) {
+    case CAL_MENU:
+        if (s_cal_notice) hint = s_cal_notice;
+        else if (imu_cal_profile() == IMU_CAL_ALL_AXES) hint = "已使用六轴校准";
+        else if (imu_cal_profile() == IMU_CAL_GYRO_ONLY) hint = "已使用陀螺仪校准";
+        else hint = "当前为原始读数";
+        show_cal_button(0, "六面校准");
+        show_cal_button(1, "仅校准陀螺仪");
+        show_cal_button(2, imu_cal_profile() == IMU_CAL_RAW ? NULL : "恢复原始读数");
+        break;
+    case CAL_REVIEW:
+    case CAL_RESET_CONFIRM:
+        hint = s_cal_notice ? s_cal_notice : s_cal_view == CAL_REVIEW ? "采集完成，保存后生效" : "清除本机校准参数？";
+        show_cal_button(0, s_cal_view == CAL_REVIEW ? "保存校准" : "确认清除");
+        show_cal_button(1, NULL);
+        show_cal_button(2, NULL);
+        break;
+    case CAL_CAPTURE:
+        for (int i = 0; i < 3; ++i) show_cal_button(i, NULL);
+        break;
+    }
+    show_imu_value(s_cal_hint, ui_tr(hint));
+    show_imu_value(s_cal_progress, progress);
+    show_imu_value(s_cal_faces, faces);
+}
+
+static void refresh_imu(lv_timer_t *timer)
+{
+    (void)timer;
+    if ((s_current != s_imu && s_current != s_imu_cal) || !s_screen_on || !s_imu_enabled) return;
+    board_imu_sample_t sample;
+    bool valid = board_imu_get_sample(&sample);
+    if (s_current == s_imu_cal) {
+        refresh_calibration(valid, &sample);
+        return;
+    }
+    if (valid) imu_cal_apply(&sample);
+    lv_obj_set_flag(s_imu_waiting, LV_OBJ_FLAG_HIDDEN, valid);
+    for (size_t axis = 0; axis < 3; ++axis) {
+        char acceleration[12] = "--", velocity[12] = "--";
+        if (valid) {
+            snprintf(acceleration, sizeof(acceleration), "%.3f", (double)sample.acceleration_g[axis]);
+            snprintf(velocity, sizeof(velocity), "%.1f", (double)sample.angular_velocity_dps[axis]);
+        }
+        show_imu_value(s_imu_accel[axis], acceleration);
+        show_imu_value(s_imu_gyro[axis], velocity);
+    }
+}
+
+static void sync_imu_sampling(void)
+{
+    bool in_cal = s_imu_enabled && s_screen_on && s_current == s_imu_cal;
+    if (!in_cal) cal_menu(NULL);
+    bool visible = in_cal || (s_imu_enabled && s_screen_on && s_current == s_imu);
+    board_imu_set_active(visible);
+    if (visible) refresh_imu(NULL);
+}
+
+static void imu_cal_clicked(lv_event_t *event)
+{
+    lv_obj_t *button = lv_event_get_target_obj(event);
+    if (lv_event_get_code(event) == LV_EVENT_PRESSED) {
+        s_cal_wake_press = !s_screen_on || s_wake_touch_in_progress || s_screen_saver_active;
+        activity_event(event);
+        return;
+    }
+    if (!s_screen_on || s_cal_wake_press || !s_imu_enabled || lv_obj_get_screen(button) != s_current) return;
+    s_last_activity = lv_tick_get();
+    if (s_current == s_imu) {
+        load_screen(s_imu_cal, true);
+        return;
+    }
+    if (s_current != s_imu_cal) return;
+    s_cal_notice = NULL;
+    if (s_cal_view == CAL_MENU && button == s_cal_buttons[2]) {
+        s_cal_view = CAL_RESET_CONFIRM;
+    } else if (s_cal_view == CAL_MENU) {
+        s_cal_six = button == s_cal_buttons[0];
+        s_cal_seen_faces = 0;
+        s_cal_last_progress = lv_tick_get();
+        imu_cal_begin(s_cal_six);
+        s_cal_view = CAL_CAPTURE;
+    } else if (s_cal_view == CAL_REVIEW || s_cal_view == CAL_RESET_CONFIRM) {
+        bool saving = s_cal_view == CAL_REVIEW;
+        if (saving ? imu_cal_save() : imu_cal_reset())
+            cal_menu(saving ? "校准已保存" : "已恢复原始读数");
+        else
+            s_cal_notice = "写入失败，请重试";
+    }
+    refresh_imu(NULL);
+}
+
+static lv_obj_t *make_imu_button(lv_obj_t *parent, const char *text, int width, int y)
+{
+    lv_obj_t *button = lv_button_create(parent);
+    lv_obj_set_size(button, width, 46);
+    lv_obj_align(button, LV_ALIGN_TOP_MID, 0, y);
+    lv_obj_set_style_bg_color(button, color(COLOR_SURFACE), 0);
+    lv_obj_set_style_pad_all(button, 0, 0);
+    lv_obj_center(make_label(button, ui_tr(text), &s_ui_font, COLOR_TEXT));
+    lv_obj_add_event_cb(button, imu_cal_clicked, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(button, activity_event, LV_EVENT_RELEASED, NULL);
+    lv_obj_add_event_cb(button, imu_cal_clicked, LV_EVENT_CLICKED, NULL);
+    return button;
+}
+
+static void build_imu(void)
+{
+    s_imu = lv_obj_create(NULL);
+    set_screen_background(s_imu);
+    add_activity_event(s_imu);
+    lv_obj_add_event_cb(s_imu, swipe_event, LV_EVENT_GESTURE, NULL);
+    lv_obj_t *safe = make_safe(s_imu);
+    make_centered_title(safe, ui_tr("六轴传感器"), &s_ui_font, 220, 282, 0, 16);
+    lv_obj_align(make_label(safe, ui_tr("加速度 (g)"), &s_ui_font, COLOR_BLUE),
+                 LV_ALIGN_TOP_MID, -37, 87);
+    lv_obj_align(make_label(safe, ui_tr("角速度 (°/s)"), &s_ui_font, COLOR_ORANGE),
+                 LV_ALIGN_TOP_MID, 103, 87);
+    const char *axes[] = {"X", "Y", "Z"};
+    for (size_t axis = 0; axis < 3; ++axis) {
+        int y = 135 + 52 * (int)axis;
+        lv_obj_align(make_label(safe, axes[axis], &lv_font_montserrat_22, COLOR_MUTED),
+                     LV_ALIGN_TOP_MID, -143, y);
+        s_imu_accel[axis] = make_label(safe, "--", &lv_font_montserrat_28, COLOR_TEXT);
+        s_imu_gyro[axis] = make_label(safe, "--", &lv_font_montserrat_28, COLOR_TEXT);
+        lv_obj_align(s_imu_accel[axis], LV_ALIGN_TOP_MID, -37, y - 3);
+        lv_obj_align(s_imu_gyro[axis], LV_ALIGN_TOP_MID, 103, y - 3);
+    }
+    s_imu_waiting = make_label(safe, ui_tr("等待传感器数据"), &s_ui_font, COLOR_MUTED);
+    lv_obj_align(s_imu_waiting, LV_ALIGN_TOP_MID, 0, 276);
+    make_imu_button(safe, "校准", 146, 308);
+    make_page_dots(s_imu, IMU_PAGE);
+
+    s_imu_cal = lv_obj_create(NULL);
+    set_screen_background(s_imu_cal);
+    add_activity_event(s_imu_cal);
+    lv_obj_add_event_cb(s_imu_cal, swipe_event, LV_EVENT_GESTURE, NULL);
+    safe = make_safe(s_imu_cal);
+    make_centered_title(safe, ui_tr("传感器校准"), &s_ui_font, 240, 282, 0, 16);
+    s_cal_hint = make_label(safe, "", &s_ui_font, COLOR_TEXT);
+    lv_obj_set_width(s_cal_hint, 318);
+    lv_obj_set_style_text_align(s_cal_hint, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_align(s_cal_hint, LV_ALIGN_TOP_MID, 0, 76);
+    s_cal_progress = make_label(safe, "", &lv_font_montserrat_28, COLOR_ORANGE);
+    lv_obj_align(s_cal_progress, LV_ALIGN_TOP_MID, 0, 162);
+    s_cal_faces = make_label(safe, "", &s_ui_font, COLOR_TEXT);
+    lv_obj_align(s_cal_faces, LV_ALIGN_TOP_MID, 0, 228);
+    for (int i = 0; i < 3; ++i) {
+        s_cal_buttons[i] = make_imu_button(safe, "", 242, 140 + i * 57);
+        s_cal_labels[i] = lv_obj_get_child(s_cal_buttons[i], 0);
+    }
+    lv_obj_align(make_label(safe, ui_tr("右滑返回"), &s_ui_font, COLOR_MUTED),
+                 LV_ALIGN_BOTTOM_MID, 0, -8);
+}
+
 static lv_obj_t *make_quick_button(lv_obj_t *parent,
                                    const lv_image_dsc_t *icon_source, uint32_t accent)
 {
     lv_obj_t *button = lv_button_create(parent);
     lv_obj_set_size(button, 78, 78);
+    lv_obj_set_flex_grow(button, 1);
+    lv_obj_set_style_max_width(button, 78, 0);
     lv_obj_set_style_radius(button, 20, 0);
     lv_obj_set_style_bg_color(button, color(COLOR_SURFACE), 0);
     lv_obj_set_style_bg_opa(button, LV_OPA_COVER, 0);
@@ -1937,6 +2175,11 @@ static void build_control(void)
     lv_obj_clean(s_dotii_quick);
     make_dotii_part(s_dotii_quick, 12, 20, -12, -2, COLOR_CYAN);
     make_dotii_part(s_dotii_quick, 12, 20, 12, -2, COLOR_CYAN);
+    s_imu_quick = make_quick_button(row, NULL, COLOR_ORANGE);
+    lv_obj_clean(s_imu_quick);
+    lv_obj_center(make_label(s_imu_quick, "IMU", &lv_font_montserrat_20, COLOR_ORANGE));
+    lv_obj_set_flag(s_imu_quick, LV_OBJ_FLAG_HIDDEN, !s_imu_enabled);
+    lv_obj_add_event_cb(s_imu_quick, quick_clicked, LV_EVENT_CLICKED, s_imu);
     lv_obj_add_flag(s_custom_quick, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_event_cb(s_codex_quick, quick_clicked, LV_EVENT_CLICKED, s_main);
     lv_obj_add_event_cb(s_bambu_quick, quick_clicked, LV_EVENT_CLICKED, s_bambu_main);
@@ -2100,6 +2343,18 @@ static void update_snapshot(const codex_snapshot_t *snapshot)
         s_dotii_state_started = lv_tick_get();
     }
     s_snapshot = *snapshot;
+    /* A cached or demo snapshot must not undo the last preference received
+       from the center. The local sensor also works after an offline boot. */
+    if (snapshot->source_online && snapshot->imu_enabled != s_imu_enabled) {
+        s_imu_enabled = snapshot->imu_enabled;
+        nvs_handle_t handle;
+        if (nvs_open("display_ui", NVS_READWRITE, &handle) == ESP_OK) {
+            if (nvs_set_u8(handle, "imu_enabled", s_imu_enabled) == ESP_OK) nvs_commit(handle);
+            nvs_close(handle);
+        }
+        lv_obj_set_flag(s_imu_quick, LV_OBJ_FLAG_HIDDEN, !s_imu_enabled);
+        sync_imu_sampling();
+    }
     if (snapshot->docked_rotation_tenths >= DISPLAY_ANGLE_MIN_TENTHS &&
         snapshot->docked_rotation_tenths <= DISPLAY_ANGLE_MAX_TENTHS &&
         (snapshot->docked_rotation_tenths != s_display_angle_tenths ||
@@ -2323,7 +2578,7 @@ static void update_snapshot(const codex_snapshot_t *snapshot)
     render_dotii_expression();
     update_page_dots();
 
-    if ((s_current == s_main || s_current == s_plus_main) && s_current != page_screen(0)) {
+    if (page_enabled(0) && (s_current == s_main || s_current == s_plus_main) && s_current != page_screen(0)) {
         load_screen(page_screen(0), false);
     } else if (!s_screen_saver_active && !screen_enabled(s_current)) {
         load_screen(first_enabled_screen(), false);
@@ -2365,6 +2620,10 @@ static void ui_timer(lv_timer_t *timer)
         s_charging_screen_off_timeout_seconds : s_screen_off_timeout_seconds;
     const uint32_t active_sleep_timeout = s_external_power ?
         s_charging_sleep_timeout_seconds : s_sleep_timeout_seconds;
+    /* Face-down capture needs no touch. Each accepted face renews this
+       bounded window; the power button still takes effect immediately. */
+    if (s_current == s_imu_cal && s_screen_on && s_cal_view == CAL_CAPTURE &&
+        lv_tick_elaps(s_cal_last_progress) < 60000) return;
     if (s_screen_on && !s_screen_saver_active && active_screen_off_timeout > 0 &&
         inactive_ms > active_screen_off_timeout * 1000U) {
         if (!enter_screen_saver()) screen_off();
@@ -2383,6 +2642,7 @@ void state_ui_start(QueueHandle_t snapshot_queue)
     s_detail_task = heap_caps_calloc(1, sizeof(*s_detail_task),
                                      MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     load_persisted_settings();
+    imu_cal_load();
     ESP_ERROR_CHECK(bsp_display_transform_set_angle(s_display_angle_tenths));
     s_ui_font = ui_font_fixed_20;
     s_ui_font.fallback = &ui_font_detail_20;
@@ -2392,6 +2652,7 @@ void state_ui_start(QueueHandle_t snapshot_queue)
     build_bambu();
     build_custom();
     build_dotii();
+    build_imu();
     build_settings();
     build_control();
     build_power();
@@ -2407,6 +2668,7 @@ void state_ui_start(QueueHandle_t snapshot_queue)
     lv_timer_create(ui_timer, 1000, NULL);
     /* The compact geometric character uses eight 100 ms phases. */
     lv_timer_create(dotii_timer, 100, NULL);
+    lv_timer_create(refresh_imu, 200, NULL);
 }
 
 void state_ui_button_a_short(void)
@@ -2430,7 +2692,7 @@ void state_ui_button_a_short(void)
     }
     int current_page = (s_current == s_main || s_current == s_plus_main) ? 0 :
         s_current == s_bambu_main ? 1 : s_current == s_custom ? 2 :
-        s_current == s_dotii ? 3 : -1;
+        s_current == s_dotii ? 3 : s_current == s_imu ? IMU_PAGE : -1;
     if (current_page < 0) {
         load_screen(first_enabled_screen(), true);
         return;

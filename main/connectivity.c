@@ -494,6 +494,7 @@ static void copy_module_config(cJSON *root, codex_snapshot_t *snapshot)
     snapshot->bambu_enabled = true;
     snapshot->dotii_enabled = true;
     cJSON *modules = cJSON_GetObjectItemCaseSensitive(root, "modules");
+    snapshot->imu_enabled = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(modules, "imu"));
     if (!cJSON_IsObject(modules)) return;
 
     cJSON *codex = cJSON_GetObjectItemCaseSensitive(modules, "codex");

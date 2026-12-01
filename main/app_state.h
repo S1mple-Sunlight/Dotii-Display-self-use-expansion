@@ -83,6 +83,7 @@ typedef struct {
     bool bambu_enabled;
     bool custom_enabled;
     bool dotii_enabled;
+    bool imu_enabled;
     bool custom_image_available;
     bool custom_ring_enabled;
     bool codex_ui_dual_limit;

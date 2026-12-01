@@ -1059,6 +1059,12 @@ function renderOverview(overview) {
   const codexEnabled = modules.codex?.enabled !== false;
   const bambuEnabled = modules.bambu?.enabled !== false;
   const dotiiEnabled = modules.dotii?.enabled !== false;
+  const imuEnabled = modules.imu?.enabled === true;
+  if (!state.moduleSaving.imu) {
+    byId("imu-enabled").checked = imuEnabled;
+    byId("imu-content").hidden = !imuEnabled;
+    setText("imu-nav-state", imuEnabled ? t("已启用") : t("已关闭"));
+  }
   const weeklyAvailable = codex.weekly_available !== false;
   const weekly = weeklyAvailable ? Math.max(0, Math.min(100, Number(codex.weekly_remaining_percent) || 0)) : 0;
   const fiveHourAvailable = codex.five_hour_available === true;
@@ -1321,6 +1327,7 @@ async function updateModule(moduleId, enabled) {
   state.moduleSaving[moduleId] = true;
   const checkbox = byId(`${moduleId}-enabled`);
   const content = byId(`${moduleId}-content`);
+  checkbox.disabled = true;
   content.hidden = !enabled;
   try {
     const response = await fetch("/api/v1/admin/modules", {
@@ -1330,7 +1337,7 @@ async function updateModule(moduleId, enabled) {
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || t("设置失败"));
-    const moduleName = { codex: "Codex", bambu: "Bambu", dotii: "Dotii" }[moduleId] || moduleId;
+    const moduleName = { codex: "Codex", bambu: "Bambu", dotii: "Dotii", imu: t("六轴传感器") }[moduleId] || moduleId;
     showToast(tr`${moduleName} 页面已${enabled ? t("启用") : t("关闭")}`);
   } catch (error) {
     checkbox.checked = !enabled;
@@ -1338,6 +1345,7 @@ async function updateModule(moduleId, enabled) {
     showToast(error.message || t("设置失败"));
   } finally {
     state.moduleSaving[moduleId] = false;
+    checkbox.disabled = false;
     await refreshOverview();
   }
 }
@@ -1751,6 +1759,7 @@ byId("codex-ui").addEventListener("change", (event) => saveCodexUi(event.target.
 byId("codex-check").addEventListener("click", checkCodex);
 byId("bambu-enabled").addEventListener("change", (event) => updateModule("bambu", event.target.checked));
 byId("dotii-enabled").addEventListener("change", (event) => updateModule("dotii", event.target.checked));
+byId("imu-enabled").addEventListener("change", (event) => updateModule("imu", event.target.checked));
 byId("dotii-config-form").addEventListener("submit", saveDotiiConfig);
 byId("dotii-follow-live").addEventListener("click", () => {
   state.dotiiFollowingLive = true;

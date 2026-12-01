@@ -50,6 +50,10 @@
         <span>Dotii</span>
         <span class="module-meta" id="dotii-nav-state"><span data-i18n="读取中">读取中</span></span>
       </button>
+      <button class="module-tab" type="button" data-panel="imu" aria-selected="false">
+        <span data-i18n="六轴传感器">六轴传感器</span>
+        <span class="module-meta" id="imu-nav-state"><span data-i18n="读取中">读取中</span></span>
+      </button>
       <button class="module-tab system-tab" type="button" data-panel="system" aria-selected="false">
         <span class="nav-icon settings-icon" aria-hidden="true"></span>
         <span><span data-i18n="设置">设置</span></span>
@@ -464,6 +468,26 @@
               <span class="switch-track" aria-hidden="true"></span>
             </label>
           </div>
+        </section>
+      </section>
+
+      <section class="panel" id="panel-imu" aria-labelledby="imu-heading" hidden>
+        <div class="section-heading">
+          <div>
+            <h2 id="imu-heading" data-i18n="六轴传感器">六轴传感器</h2>
+            <p data-i18n="在圆屏上查看板载 QMI8658 的三轴加速度和三轴角速度。">在圆屏上查看板载 QMI8658 的三轴加速度和三轴角速度。</p>
+          </div>
+        </div>
+        <section class="module-preferences" aria-labelledby="imu-preferences-heading">
+          <div class="module-preferences-heading">
+            <h3 id="imu-preferences-heading">QMI8658</h3>
+            <label class="module-switch">
+              <span data-i18n="启用页面">启用页面</span>
+              <input id="imu-enabled" type="checkbox">
+              <span class="switch-track" aria-hidden="true"></span>
+            </label>
+          </div>
+          <p id="imu-content" data-i18n="同步后短按 A 键打开六轴页面，点「校准」可进行六面校准或单独校准陀螺仪。" hidden>同步后短按 A 键打开六轴页面，点「校准」可进行六面校准或单独校准陀螺仪。</p>
         </section>
       </section>
 
