@@ -13,7 +13,7 @@ from urllib.request import Request, urlopen
 from unittest import mock
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
-from codex_bridge import BridgeHandler
+from codex_bridge import BridgeHandler, ModuleConfigStore
 from connection_settings import ConnectionSettings
 from localization import localize_admin, system_text
 
@@ -47,6 +47,19 @@ class ConnectionApiTests(unittest.TestCase):
         self.assertEqual(reopened.device()["language"],"en")
         self.post("/api/v1/admin/connection",{"language":"zh-CN","device_language":"en"})
         self.assertEqual(reopened.device()["language"],"zh-CN")
+
+    def test_imu_toggle_persists_and_rejects_non_boolean_values(self):
+        path = Path(self.folder.name) / "modules.json"
+        self.server.modules = ModuleConfigStore(path)
+        endpoint = "/api/v1/admin/modules"
+        for enabled in (True, False):
+            result = self.post(endpoint, {"id": "imu", "enabled": enabled})
+            self.assertIs(result["modules"]["imu"], enabled)
+            self.assertIs(ModuleConfigStore(path).read()["imu"], enabled)
+        with self.assertRaises(HTTPError) as error:
+            self.post(endpoint, {"id": "imu", "enabled": "true"})
+        self.assertEqual(error.exception.code, 400)
+        self.assertFalse(self.server.modules.read()["imu"])
 
     def test_invalid_mode_and_private_device_identity_cannot_be_overwritten(self):
         for changes in ({"mode":"bad"},{"device_id":"another-device"},{"token":"secret"}):

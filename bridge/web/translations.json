@@ -1,4 +1,7 @@
 {
+  "六轴传感器": "Motion sensor",
+  "在圆屏上查看板载 QMI8658 的三轴加速度和三轴角速度。": "View acceleration and angular velocity on all three axes from the onboard QMI8658 on the round display.",
+  "同步后短按 A 键打开六轴页面，点「校准」可进行六面校准或单独校准陀螺仪。": "After syncing, press Button A to open the motion sensor page. Tap Calibrate for six-face calibration or gyroscope bias correction.",
   "当前处于空闲状态": "Currently idle",
   "工作中": "Working",
   "等待用户": "Waiting for you",

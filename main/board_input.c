@@ -1,4 +1,5 @@
 #include "board_input.h"
+#include "board_imu.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -156,6 +157,7 @@ static void call_ui(void (*handler)(void))
 
 static void prepare_display_for_power_down(void)
 {
+    board_imu_stop();
     if (bsp_display_lock(1000) == ESP_OK) {
         esp_err_t err = bsp_display_enter_sleep();
         if (err != ESP_OK) ESP_LOGW(TAG, "AMOLED sleep command failed: %s", esp_err_to_name(err));
@@ -378,6 +380,7 @@ static void input_task(void *argument)
                 bsp_display_unlock();
             }
         }
+        board_imu_poll(now_ms);
         if (s_shutdown_requested) {
             s_shutdown_requested = false;
             power_off();

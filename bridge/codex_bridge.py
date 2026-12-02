@@ -83,7 +83,7 @@ CUSTOM_DEFAULTS = {
     "ring_start": "#F2C66D",
     "ring_end": "#5DA9FF",
 }
-MODULE_DEFAULTS = {"codex": False, "bambu": False, "dotii": True}
+MODULE_DEFAULTS = {"codex": False, "bambu": False, "dotii": True, "imu": False}
 
 
 def resolve_ffmpeg(runtime_folder: Path) -> str | None:
@@ -1178,6 +1178,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 {"id": "bambu", "name": "Bambu", "enabled": snapshot["modules"]["bambu"], "available": True, "locked": False},
                 {"id": "custom", "name": "自定义", "enabled": snapshot["custom"]["enabled"], "available": True, "locked": False},
                 {"id": "dotii", "name": "Dotii", "enabled": snapshot["modules"]["dotii"], "available": True, "locked": False},
+                {"id": "imu", "name": "QMI8658", "enabled": snapshot["modules"]["imu"], "available": True, "locked": False},
             ],
         }
 
@@ -1458,8 +1459,8 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 payload = self._read_admin_action()
                 module_id = payload.get("id")
                 enabled = payload.get("enabled")
-                if module_id not in MODULE_DEFAULTS or not isinstance(enabled, bool):
-                    raise ValueError("id must be codex, bambu or dotii and enabled must be boolean")
+                if not isinstance(module_id, str) or module_id not in MODULE_DEFAULTS or not isinstance(enabled, bool):
+                    raise ValueError("id must be " + ", ".join(MODULE_DEFAULTS) + " and enabled must be boolean")
                 modules = self.bridge.modules.read()
                 candidate = {**modules, module_id: enabled}
                 if not any(candidate.values()) and not self.bridge.custom.read()["enabled"]:
