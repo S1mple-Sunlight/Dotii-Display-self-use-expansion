@@ -2,8 +2,7 @@
 
 #include "board_imu.h"
 
-/* Calibration and its NVS profile belong to the display task. The sensor
-   task always publishes raw samples, including during recalibration. */
+/* The display task owns calibration capture and persists the active profile. */
 typedef enum {
     IMU_CAL_RAW, IMU_CAL_GYRO_ONLY, IMU_CAL_ALL_AXES,
 } imu_cal_profile_t;
@@ -21,7 +20,8 @@ typedef struct {
 
 void imu_cal_load(void);
 imu_cal_profile_t imu_cal_profile(void);
-void imu_cal_apply(board_imu_sample_t *sample);
+/* Safe from either task. Returns the revision applied to this sample. */
+uint32_t imu_cal_apply(board_imu_sample_t *sample);
 void imu_cal_begin(bool six_faces);
 imu_cal_progress_t imu_cal_collect(const board_imu_sample_t *raw);
 void imu_cal_cancel(void);

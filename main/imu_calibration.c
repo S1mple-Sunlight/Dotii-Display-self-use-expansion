@@ -1,6 +1,7 @@
 #include "imu_calibration.h"
 
 #include <math.h>
+#include "freertos/FreeRTOS.h"
 #include "nvs.h"
 
 typedef struct {
@@ -13,6 +14,8 @@ typedef struct {
 #define IDENTITY_PROFILE {.accel_span = {1, 1, 1}}
 static const profile_t identity = IDENTITY_PROFILE;
 static profile_t s_active = IDENTITY_PROFILE;
+static portMUX_TYPE s_profile_lock = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t s_revision;
 static profile_t s_candidate;
 static struct {
     imu_cal_progress_t progress;
@@ -38,16 +41,26 @@ static bool valid_profile(const profile_t *p)
     return true;
 }
 
+static void activate(const profile_t *profile)
+{
+    portENTER_CRITICAL(&s_profile_lock);
+    s_active = *profile;
+    ++s_revision;
+    portEXIT_CRITICAL(&s_profile_lock);
+}
+
 void imu_cal_load(void)
 {
     nvs_handle_t handle;
     profile_t stored;
     size_t size = sizeof(stored);
-    s_active = identity;
-    if (nvs_open("imu_cal", NVS_READONLY, &handle) != ESP_OK) return;
-    if (nvs_get_blob(handle, "profile_v1", &stored, &size) == ESP_OK &&
-        size == sizeof(stored) && valid_profile(&stored)) s_active = stored;
-    nvs_close(handle);
+    bool valid = false;
+    if (nvs_open("imu_cal", NVS_READONLY, &handle) == ESP_OK) {
+        valid = nvs_get_blob(handle, "profile_v1", &stored, &size) == ESP_OK &&
+                size == sizeof(stored) && valid_profile(&stored);
+        nvs_close(handle);
+    }
+    activate(valid ? &stored : &identity);
 }
 
 static bool persist(const profile_t *p)
@@ -57,7 +70,7 @@ static bool persist(const profile_t *p)
     bool saved = nvs_set_blob(handle, "profile_v1", p, sizeof(*p)) == ESP_OK &&
                  nvs_commit(handle) == ESP_OK;
     nvs_close(handle);
-    if (saved) s_active = *p;
+    if (saved) activate(p);
     return saved;
 }
 
@@ -66,14 +79,20 @@ imu_cal_profile_t imu_cal_profile(void)
     return (imu_cal_profile_t)s_active.mode;
 }
 
-void imu_cal_apply(board_imu_sample_t *sample)
+uint32_t imu_cal_apply(board_imu_sample_t *sample)
 {
-    if (s_active.mode == IMU_CAL_RAW) return;
-    for (int i = 0; i < 3; ++i) {
-        sample->angular_velocity_dps[i] -= s_active.gyro_bias[i];
-        if (s_active.mode == IMU_CAL_ALL_AXES)
-            sample->acceleration_g[i] = (sample->acceleration_g[i] - s_active.accel_bias[i]) / s_active.accel_span[i];
+    portENTER_CRITICAL(&s_profile_lock);
+    profile_t profile = s_active;
+    uint32_t revision = s_revision;
+    portEXIT_CRITICAL(&s_profile_lock);
+    if (profile.mode != IMU_CAL_RAW) {
+        for (int i = 0; i < 3; ++i) {
+            sample->angular_velocity_dps[i] -= profile.gyro_bias[i];
+            if (profile.mode == IMU_CAL_ALL_AXES)
+                sample->acceleration_g[i] = (sample->acceleration_g[i] - profile.accel_bias[i]) / profile.accel_span[i];
+        }
     }
+    return revision;
 }
 
 void imu_cal_cancel(void)

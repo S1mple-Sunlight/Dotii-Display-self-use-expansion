@@ -2,6 +2,7 @@
 #include "state_ui.h"
 
 #include <stdio.h>
+#include <math.h>
 #include <string.h>
 #include <time.h>
 
@@ -78,7 +79,11 @@ static lv_obj_t *s_imu_gyro[3];
 static lv_obj_t *s_imu_waiting;
 static lv_obj_t *s_imu_quick;
 static bool s_imu_enabled;
+static bool s_imu_setting_saved;
 static lv_obj_t *s_imu_cal;
+static lv_obj_t *s_attitude;
+static lv_obj_t *s_pitch_value, *s_roll_value, *s_yaw_value, *s_attitude_notice;
+static lv_obj_t *s_zero_yaw_button;
 static lv_obj_t *s_cal_hint, *s_cal_progress, *s_cal_faces;
 static lv_obj_t *s_cal_buttons[3], *s_cal_labels[3];
 typedef enum { CAL_MENU, CAL_CAPTURE, CAL_REVIEW, CAL_RESET_CONFIRM } cal_view_t;
@@ -87,7 +92,7 @@ static bool s_cal_six;
 static uint32_t s_cal_last_progress;
 static unsigned s_cal_seen_faces;
 static const char *s_cal_notice;
-static bool s_cal_wake_press;
+static bool s_imu_wake_press;
 static lv_obj_t *s_control;
 static lv_obj_t *s_settings;
 static lv_obj_t *s_power;
@@ -462,7 +467,7 @@ static void return_from_current(void)
 {
     if (s_current == s_detail) load_screen(enabled_return_screen(page_screen(0)), false);
     else if (s_current == s_bambu_detail) load_screen(enabled_return_screen(s_bambu_main), false);
-    else if (s_current == s_imu_cal) load_screen(enabled_return_screen(s_imu), false);
+    else if (s_current == s_imu_cal || s_current == s_attitude) load_screen(enabled_return_screen(s_imu), false);
     else if (s_current == s_settings) load_screen(first_enabled_screen(), false);
     else if (s_current == s_power) load_screen(enabled_return_screen(s_before_power), false);
 }
@@ -599,7 +604,8 @@ static void load_persisted_settings(void)
     nvs_handle_t handle;
     if (nvs_open("display_ui", NVS_READONLY, &handle) != ESP_OK) return;
     uint8_t imu_enabled = 0;
-    s_imu_enabled = nvs_get_u8(handle, "imu_enabled", &imu_enabled) == ESP_OK && imu_enabled == 1;
+    s_imu_setting_saved = nvs_get_u8(handle, "imu_enabled", &imu_enabled) == ESP_OK;
+    s_imu_enabled = s_imu_setting_saved && imu_enabled == 1;
     if (nvs_get_u32(handle, "sleep_sec", &s_sleep_timeout_seconds) != ESP_OK) {
         static const uint32_t legacy_seconds[] = {5, 10, 30, 60, 300, 0, 300};
         uint8_t legacy_option = 4;
@@ -879,7 +885,7 @@ static bool screen_enabled(lv_obj_t *screen)
     if (screen == s_bambu_main || screen == s_bambu_detail) return page_enabled(1);
     if (screen == s_custom) return page_enabled(2);
     if (screen == s_dotii) return page_enabled(3);
-    if (screen == s_imu || screen == s_imu_cal) return page_enabled(IMU_PAGE);
+    if (screen == s_imu || screen == s_imu_cal || screen == s_attitude) return page_enabled(IMU_PAGE);
     return true;
 }
 
@@ -1971,10 +1977,35 @@ static void refresh_calibration(bool valid, const board_imu_sample_t *raw)
     show_imu_value(s_cal_faces, faces);
 }
 
+static void show_attitude_angle(lv_obj_t *label, bool valid, float degrees)
+{
+    char text[16] = "--";
+    if (valid) {
+        if (degrees > -0.05f && degrees < 0.05f) degrees = 0.0f;
+        snprintf(text, sizeof(text), "%s%.1f°", label == s_yaw_value && degrees > 0 ? "+" : "", (double)degrees);
+    }
+    show_imu_value(label, text);
+}
+
 static void refresh_imu(lv_timer_t *timer)
 {
     (void)timer;
-    if ((s_current != s_imu && s_current != s_imu_cal) || !s_screen_on || !s_imu_enabled) return;
+    if (!s_screen_on || !s_imu_enabled) return;
+    if (s_current == s_attitude) {
+        board_imu_attitude_t angles = {0};
+        bool valid = board_imu_get_attitude(&angles);
+        show_attitude_angle(s_pitch_value, valid, angles.pitch_deg);
+        show_attitude_angle(s_roll_value, valid && angles.roll_valid, angles.roll_deg);
+        bool yaw_valid = valid && angles.roll_valid && isfinite(angles.yaw_deg);
+        show_attitude_angle(s_yaw_value, yaw_valid, angles.yaw_deg);
+        lv_obj_set_flag(s_zero_yaw_button, LV_OBJ_FLAG_HIDDEN, !yaw_valid);
+        const char *notice = "";
+        if (valid && !angles.roll_valid) notice = ui_tr("横滚与偏航无定义");
+        else if (!yaw_valid) notice = ui_tr("等待传感器数据");
+        show_imu_value(s_attitude_notice, notice);
+        return;
+    }
+    if (s_current != s_imu && s_current != s_imu_cal) return;
     board_imu_sample_t sample;
     bool valid = board_imu_get_sample(&sample);
     if (s_current == s_imu_cal) {
@@ -1996,25 +2027,32 @@ static void refresh_imu(lv_timer_t *timer)
 
 static void sync_imu_sampling(void)
 {
-    bool in_cal = s_imu_enabled && s_screen_on && s_current == s_imu_cal;
-    if (!in_cal) cal_menu(NULL);
-    bool visible = in_cal || (s_imu_enabled && s_screen_on && s_current == s_imu);
+    bool visible = s_imu_enabled && s_screen_on &&
+                   (s_current == s_imu || s_current == s_imu_cal || s_current == s_attitude);
+    if (!visible || s_current != s_imu_cal) cal_menu(NULL);
+    if (visible && s_current == s_attitude) board_imu_zero_yaw();
     board_imu_set_active(visible);
     if (visible) refresh_imu(NULL);
 }
 
-static void imu_cal_clicked(lv_event_t *event)
+static void imu_button_event(lv_event_t *event)
 {
     lv_obj_t *button = lv_event_get_target_obj(event);
     if (lv_event_get_code(event) == LV_EVENT_PRESSED) {
-        s_cal_wake_press = !s_screen_on || s_wake_touch_in_progress || s_screen_saver_active;
+        s_imu_wake_press = !s_screen_on || s_wake_touch_in_progress || s_screen_saver_active;
         activity_event(event);
+        if (button == s_zero_yaw_button && s_current == s_attitude && s_imu_enabled && !s_imu_wake_press) {
+            board_imu_attitude_t angles;
+            if (board_imu_get_attitude(&angles) && angles.roll_valid && isfinite(angles.yaw_deg))
+                board_imu_zero_yaw();
+            refresh_imu(NULL);
+        }
         return;
     }
-    if (!s_screen_on || s_cal_wake_press || !s_imu_enabled || lv_obj_get_screen(button) != s_current) return;
+    if (!s_screen_on || s_imu_wake_press || !s_imu_enabled || lv_obj_get_screen(button) != s_current) return;
     s_last_activity = lv_tick_get();
     if (s_current == s_imu) {
-        load_screen(s_imu_cal, true);
+        load_screen(lv_event_get_user_data(event), true);
         return;
     }
     if (s_current != s_imu_cal) return;
@@ -2037,26 +2075,35 @@ static void imu_cal_clicked(lv_event_t *event)
     refresh_imu(NULL);
 }
 
-static lv_obj_t *make_imu_button(lv_obj_t *parent, const char *text, int width, int y)
+static lv_obj_t *make_imu_button(lv_obj_t *parent, const char *text, int width, int x, int y,
+                                 lv_obj_t *target_screen)
 {
     lv_obj_t *button = lv_button_create(parent);
     lv_obj_set_size(button, width, 46);
-    lv_obj_align(button, LV_ALIGN_TOP_MID, 0, y);
+    lv_obj_align(button, LV_ALIGN_TOP_MID, x, y);
     lv_obj_set_style_bg_color(button, color(COLOR_SURFACE), 0);
     lv_obj_set_style_pad_all(button, 0, 0);
     lv_obj_center(make_label(button, ui_tr(text), &s_ui_font, COLOR_TEXT));
-    lv_obj_add_event_cb(button, imu_cal_clicked, LV_EVENT_PRESSED, NULL);
+    lv_obj_add_event_cb(button, imu_button_event, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(button, activity_event, LV_EVENT_RELEASED, NULL);
-    lv_obj_add_event_cb(button, imu_cal_clicked, LV_EVENT_CLICKED, NULL);
+    lv_obj_add_event_cb(button, imu_button_event, LV_EVENT_CLICKED, target_screen);
     return button;
+}
+
+static lv_obj_t *make_imu_screen(void)
+{
+    lv_obj_t *screen = lv_obj_create(NULL);
+    set_screen_background(screen);
+    add_activity_event(screen);
+    lv_obj_add_event_cb(screen, swipe_event, LV_EVENT_GESTURE, NULL);
+    return screen;
 }
 
 static void build_imu(void)
 {
-    s_imu = lv_obj_create(NULL);
-    set_screen_background(s_imu);
-    add_activity_event(s_imu);
-    lv_obj_add_event_cb(s_imu, swipe_event, LV_EVENT_GESTURE, NULL);
+    s_imu = make_imu_screen();
+    s_imu_cal = make_imu_screen();
+    s_attitude = make_imu_screen();
     lv_obj_t *safe = make_safe(s_imu);
     make_centered_title(safe, ui_tr("六轴传感器"), &s_ui_font, 220, 282, 0, 16);
     lv_obj_align(make_label(safe, ui_tr("加速度 (g)"), &s_ui_font, COLOR_BLUE),
@@ -2075,13 +2122,27 @@ static void build_imu(void)
     }
     s_imu_waiting = make_label(safe, ui_tr("等待传感器数据"), &s_ui_font, COLOR_MUTED);
     lv_obj_align(s_imu_waiting, LV_ALIGN_TOP_MID, 0, 276);
-    make_imu_button(safe, "校准", 146, 308);
+    make_imu_button(safe, "校准", 124, -68, 308, s_imu_cal);
+    make_imu_button(safe, "姿态角", 124, 68, 308, s_attitude);
     make_page_dots(s_imu, IMU_PAGE);
 
-    s_imu_cal = lv_obj_create(NULL);
-    set_screen_background(s_imu_cal);
-    add_activity_event(s_imu_cal);
-    lv_obj_add_event_cb(s_imu_cal, swipe_event, LV_EVENT_GESTURE, NULL);
+    safe = make_safe(s_attitude);
+    make_centered_title(safe, ui_tr("姿态角"), &s_ui_font, 240, 282, 0, 16);
+    lv_obj_align(make_label(safe, ui_tr("俯仰角"), &s_ui_font, COLOR_BLUE), LV_ALIGN_TOP_MID, 0, 58);
+    s_pitch_value = make_label(safe, "--", &lv_font_montserrat_32, COLOR_TEXT);
+    lv_obj_align(s_pitch_value, LV_ALIGN_TOP_MID, 0, 82);
+    lv_obj_align(make_label(safe, ui_tr("横滚角"), &s_ui_font, COLOR_ORANGE), LV_ALIGN_TOP_MID, 0, 134);
+    s_roll_value = make_label(safe, "--", &lv_font_montserrat_32, COLOR_TEXT);
+    lv_obj_align(s_roll_value, LV_ALIGN_TOP_MID, 0, 158);
+    lv_obj_align(make_label(safe, ui_tr("相对偏航角"), &s_ui_font, COLOR_CYAN), LV_ALIGN_TOP_MID, 0, 210);
+    s_yaw_value = make_label(safe, "--", &lv_font_montserrat_32, COLOR_TEXT);
+    lv_obj_align(s_yaw_value, LV_ALIGN_TOP_MID, 0, 234);
+    s_zero_yaw_button = make_imu_button(safe, "偏航归零", 162, 0, 278, NULL);
+    lv_obj_add_flag(s_zero_yaw_button, LV_OBJ_FLAG_HIDDEN);
+    s_attitude_notice = make_label(safe, "", &s_ui_font, COLOR_MUTED);
+    lv_obj_align(s_attitude_notice, LV_ALIGN_TOP_MID, 0, 282);
+    lv_obj_align(make_label(safe, ui_tr("右滑返回"), &s_ui_font, COLOR_MUTED), LV_ALIGN_BOTTOM_MID, 0, -8);
+
     safe = make_safe(s_imu_cal);
     make_centered_title(safe, ui_tr("传感器校准"), &s_ui_font, 240, 282, 0, 16);
     s_cal_hint = make_label(safe, "", &s_ui_font, COLOR_TEXT);
@@ -2093,7 +2154,7 @@ static void build_imu(void)
     s_cal_faces = make_label(safe, "", &s_ui_font, COLOR_TEXT);
     lv_obj_align(s_cal_faces, LV_ALIGN_TOP_MID, 0, 228);
     for (int i = 0; i < 3; ++i) {
-        s_cal_buttons[i] = make_imu_button(safe, "", 242, 140 + i * 57);
+        s_cal_buttons[i] = make_imu_button(safe, "", 242, 0, 140 + i * 57, NULL);
         s_cal_labels[i] = lv_obj_get_child(s_cal_buttons[i], 0);
     }
     lv_obj_align(make_label(safe, ui_tr("右滑返回"), &s_ui_font, COLOR_MUTED),
@@ -2329,6 +2390,25 @@ static void build_power(void)
     lv_obj_align(hint, LV_ALIGN_BOTTOM_MID, 0, -2);
 }
 
+static void update_imu_setting(const codex_snapshot_t *snapshot)
+{
+    if (!snapshot->source_online || !snapshot->imu_enabled_present) return;
+
+    if (s_imu_enabled != snapshot->imu_enabled) {
+        s_imu_enabled = snapshot->imu_enabled;
+        s_imu_setting_saved = false;
+        lv_obj_set_flag(s_imu_quick, LV_OBJ_FLAG_HIDDEN, !s_imu_enabled);
+        sync_imu_sampling();
+    }
+
+    if (s_imu_setting_saved) return;
+    nvs_handle_t handle;
+    if (nvs_open("display_ui", NVS_READWRITE, &handle) != ESP_OK) return;
+    s_imu_setting_saved = nvs_set_u8(handle, "imu_enabled", s_imu_enabled) == ESP_OK &&
+                          nvs_commit(handle) == ESP_OK;
+    nvs_close(handle);
+}
+
 static void update_snapshot(const codex_snapshot_t *snapshot)
 {
     if (!s_dotii_state_seen || snapshot->dotii_state_token != s_dotii_state_token ||
@@ -2343,18 +2423,7 @@ static void update_snapshot(const codex_snapshot_t *snapshot)
         s_dotii_state_started = lv_tick_get();
     }
     s_snapshot = *snapshot;
-    /* A cached or demo snapshot must not undo the last preference received
-       from the center. The local sensor also works after an offline boot. */
-    if (snapshot->source_online && snapshot->imu_enabled != s_imu_enabled) {
-        s_imu_enabled = snapshot->imu_enabled;
-        nvs_handle_t handle;
-        if (nvs_open("display_ui", NVS_READWRITE, &handle) == ESP_OK) {
-            if (nvs_set_u8(handle, "imu_enabled", s_imu_enabled) == ESP_OK) nvs_commit(handle);
-            nvs_close(handle);
-        }
-        lv_obj_set_flag(s_imu_quick, LV_OBJ_FLAG_HIDDEN, !s_imu_enabled);
-        sync_imu_sampling();
-    }
+    update_imu_setting(snapshot);
     if (snapshot->docked_rotation_tenths >= DISPLAY_ANGLE_MIN_TENTHS &&
         snapshot->docked_rotation_tenths <= DISPLAY_ANGLE_MAX_TENTHS &&
         (snapshot->docked_rotation_tenths != s_display_angle_tenths ||

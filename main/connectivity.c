@@ -494,12 +494,14 @@ static void copy_module_config(cJSON *root, codex_snapshot_t *snapshot)
     snapshot->bambu_enabled = true;
     snapshot->dotii_enabled = true;
     cJSON *modules = cJSON_GetObjectItemCaseSensitive(root, "modules");
-    snapshot->imu_enabled = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(modules, "imu"));
     if (!cJSON_IsObject(modules)) return;
 
     cJSON *codex = cJSON_GetObjectItemCaseSensitive(modules, "codex");
     cJSON *bambu = cJSON_GetObjectItemCaseSensitive(modules, "bambu");
     cJSON *dotii = cJSON_GetObjectItemCaseSensitive(modules, "dotii");
+    cJSON *imu = cJSON_GetObjectItemCaseSensitive(modules, "imu");
+    snapshot->imu_enabled_present = cJSON_IsBool(imu);
+    snapshot->imu_enabled = cJSON_IsTrue(imu);
     if (cJSON_IsBool(codex)) snapshot->codex_enabled = cJSON_IsTrue(codex);
     if (cJSON_IsBool(bambu)) snapshot->bambu_enabled = cJSON_IsTrue(bambu);
     if (cJSON_IsBool(dotii)) snapshot->dotii_enabled = cJSON_IsTrue(dotii);

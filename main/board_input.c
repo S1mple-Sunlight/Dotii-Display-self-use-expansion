@@ -157,7 +157,7 @@ static void call_ui(void (*handler)(void))
 
 static void prepare_display_for_power_down(void)
 {
-    board_imu_stop();
+    board_imu_prepare_power_down();
     if (bsp_display_lock(1000) == ESP_OK) {
         esp_err_t err = bsp_display_enter_sleep();
         if (err != ESP_OK) ESP_LOGW(TAG, "AMOLED sleep command failed: %s", esp_err_to_name(err));
@@ -236,6 +236,7 @@ static void input_task(void *argument)
     bool first_pmu_sample = true;
     bool power_ui_pending = false;
     int64_t last_hardware_retry = 0;
+    int64_t last_attitude_log = 0;
 
     ESP_LOGI(TAG, "Input task running; static stack=%u bytes",
              (unsigned)(sizeof(s_input_task_stack)));
@@ -380,7 +381,14 @@ static void input_task(void *argument)
                 bsp_display_unlock();
             }
         }
-        board_imu_poll(now_ms);
+        if (now_ms - last_attitude_log >= 1000) {
+            board_imu_attitude_t attitude;
+            if (board_imu_get_attitude(&attitude)) {
+                ESP_LOGI("attitude", "pitch=%.1f roll=%.1f yaw=%.1f deg",
+                         attitude.pitch_deg, attitude.roll_deg, attitude.yaw_deg);
+            }
+            last_attitude_log = now_ms;
+        }
         if (s_shutdown_requested) {
             s_shutdown_requested = false;
             power_off();
