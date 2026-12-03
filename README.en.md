@@ -56,6 +56,8 @@ Keep the extracted directory structure intact. Do not move or run `DotiiBridge.e
 
 In this source build, open **Motion sensor** and turn on **Enable page**. After a device running the matching firmware syncs, press Button A to cycle to the QMI8658 page for X, Y and Z acceleration (g) and angular velocity (°/s). The device remembers the setting and works offline. Sampling stops when you leave the page or turn off the display. Unavailable readings appear as `--`.
 
+Tap **Attitude** on the motion sensor page to see pitch, roll and relative yaw. The first usable horizontal heading on entry is zero. Press **Zero yaw** to use the current horizontal heading of the +Z nose as the new zero. Pitch and roll continue tracking. With the device level, turning the nose from +Z toward the marked right side (−X) is positive yaw (clockwise viewed from above, along −Y). A right or left half-turn reads +180° or −180°. Yaw can drift over time. Near vertical pitch, roll and yaw both show `--`. Swipe right to return.
+
 **Calibrate the motion sensor**
 
 1. On the device, tap **Calibrate → Six-face calibration**. Rest the device with each of its three axes pointing up and down, in any order. A stand can steady the round case. Hold each pose for about 3 seconds. The device automatically records each face, including face down. Movement restarts the count, and the screen lists the remaining directions.

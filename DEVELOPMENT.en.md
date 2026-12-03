@@ -136,6 +136,14 @@ Language changes translate system text only; task text, filenames, and user cont
 
 ## 5. Data sources and images
 
+### On-device pitch and roll
+
+While the motion sensor, attitude, or calibration page is awake, the sampler applies the active calibration, tracks rotation with the gyroscope, and corrects tilt with the accelerometer. Include `main/board_imu.h` and call `board_imu_get_attitude(&angles)` for the latest angles and sample timestamp. A `false` return means no fresh estimate is available.
+
+The mounting convention uses sensor +Z for forward, +Y for up, and −X for the right side. Both angles are zero when stationary with +Y pointing straight up. Raising the +Z end gives positive pitch. Lowering the −X side gives positive roll. Within about 1° of vertical pitch, `roll_valid` is false and both `roll_deg` and `yaw_deg` are `NaN`. Relative yaw starts at the first usable horizontal heading on entry. With the device level, turning the nose from +Z to the marked right side (−X) gives positive yaw.
+
+To check a device, tap **Attitude** on the motion sensor page and tilt the device about each axis in turn using a known angle. Check both magnitude and sign. The UART0 console also prints the `attitude` log once per second at 115200 baud.
+
 ### Codex
 
 Use public structured interfaces through the pinned CLI’s `codex app-server --listen stdio://`. Do not read `auth.json`, internal session files, rollout JSONL, hidden reasoning, or tool arguments.

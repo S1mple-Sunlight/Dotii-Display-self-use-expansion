@@ -1,5 +1,6 @@
 #include "app_state.h"
 #include "board_input.h"
+#include "board_imu.h"
 #include "ble_bridge.h"
 #include "bsp/esp-bsp.h"
 #include "connectivity.h"
@@ -115,6 +116,7 @@ void app_main(void)
 
     lv_display_t *display = bsp_display_start();
     ESP_ERROR_CHECK(display == NULL ? ESP_FAIL : ESP_OK);
+    ESP_ERROR_CHECK(board_imu_start() ? ESP_OK : ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(connectivity_start_usb());
     ESP_ERROR_CHECK(bsp_display_lock(1000));
     state_ui_start(queue);
