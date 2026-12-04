@@ -10,6 +10,8 @@
 #include "ble_bridge.h"
 #include "board_input.h"
 #include "board_imu.h"
+#include "attitude_horizon.h"
+#include "attitude_dial.h"
 #include "imu_calibration.h"
 #include "bsp/display.h"
 #include "connectivity.h"
@@ -48,7 +50,6 @@ LV_FONT_DECLARE(ui_font_fixed_20);
 #define IMU_PAGE 4
 #define PAGE_COUNT 5
 #define TITLE_HEIGHT 30
-#define DISPLAY_ANGLE_DEFAULT_TENTHS 840
 #define DISPLAY_ANGLE_MIN_TENTHS 800
 #define DISPLAY_ANGLE_MAX_TENTHS 1000
 
@@ -82,8 +83,17 @@ static bool s_imu_enabled;
 static bool s_imu_setting_saved;
 static lv_obj_t *s_imu_cal;
 static lv_obj_t *s_attitude;
+static lv_obj_t *s_instrument, *s_instrument_values[3], *s_instrument_notice;
+static struct {
+    lv_point_t down, previous;
+    uint32_t pressed_at, released_at;
+    bool tracking, pending;
+} s_instrument_taps;
 static lv_obj_t *s_pitch_value, *s_roll_value, *s_yaw_value, *s_attitude_notice;
 static lv_obj_t *s_zero_yaw_button;
+static lv_obj_t *s_horizon_line;
+static lv_timer_t *s_horizon_timer;
+static lv_point_precise_t s_horizon_points[5];
 static lv_obj_t *s_cal_hint, *s_cal_progress, *s_cal_faces;
 static lv_obj_t *s_cal_buttons[3], *s_cal_labels[3];
 typedef enum { CAL_MENU, CAL_CAPTURE, CAL_REVIEW, CAL_RESET_CONFIRM } cal_view_t;
@@ -467,7 +477,7 @@ static void return_from_current(void)
 {
     if (s_current == s_detail) load_screen(enabled_return_screen(page_screen(0)), false);
     else if (s_current == s_bambu_detail) load_screen(enabled_return_screen(s_bambu_main), false);
-    else if (s_current == s_imu_cal || s_current == s_attitude) load_screen(enabled_return_screen(s_imu), false);
+    else if (s_current == s_imu_cal || s_current == s_attitude || s_current == s_instrument) load_screen(enabled_return_screen(s_imu), false);
     else if (s_current == s_settings) load_screen(first_enabled_screen(), false);
     else if (s_current == s_power) load_screen(enabled_return_screen(s_before_power), false);
 }
@@ -885,7 +895,7 @@ static bool screen_enabled(lv_obj_t *screen)
     if (screen == s_bambu_main || screen == s_bambu_detail) return page_enabled(1);
     if (screen == s_custom) return page_enabled(2);
     if (screen == s_dotii) return page_enabled(3);
-    if (screen == s_imu || screen == s_imu_cal || screen == s_attitude) return page_enabled(IMU_PAGE);
+    if (screen == s_imu || screen == s_imu_cal || screen == s_attitude || screen == s_instrument) return page_enabled(IMU_PAGE);
     return true;
 }
 
@@ -1977,12 +1987,36 @@ static void refresh_calibration(bool valid, const board_imu_sample_t *raw)
     show_imu_value(s_cal_faces, faces);
 }
 
+static void refresh_horizon(lv_timer_t *timer)
+{
+    (void)timer;
+    board_imu_attitude_t angles;
+    horizon_geometry_t g;
+    bool valid = board_imu_get_attitude(&angles);
+    if (s_current == s_instrument) {
+        attitude_dial_update(valid ? &angles : NULL);
+        return;
+    }
+    bool visible = valid && attitude_horizon_project(&angles, &g);
+    lv_obj_set_flag(s_horizon_line, LV_OBJ_FLAG_HIDDEN, !visible);
+    if (!visible) return;
+
+    /* Retrace the short sky-side tick so inverted flight remains distinguishable. */
+    lv_point_precise_t points[] = {{g.left.x, g.left.y}, {g.middle.x, g.middle.y},
+                                   {g.sky.x, g.sky.y}, {g.middle.x, g.middle.y},
+                                   {g.right.x, g.right.y}};
+    if (memcmp(points, s_horizon_points, sizeof(points)) != 0) {
+        memcpy(s_horizon_points, points, sizeof(points));
+        lv_obj_invalidate(s_horizon_line);
+    }
+}
+
 static void show_attitude_angle(lv_obj_t *label, bool valid, float degrees)
 {
     char text[16] = "--";
     if (valid) {
         if (degrees > -0.05f && degrees < 0.05f) degrees = 0.0f;
-        snprintf(text, sizeof(text), "%s%.1f°", label == s_yaw_value && degrees > 0 ? "+" : "", (double)degrees);
+        snprintf(text, sizeof(text), "%s%.1f°", (label == s_yaw_value || label == s_instrument_values[2]) && degrees > 0 ? "+" : "", (double)degrees);
     }
     show_imu_value(label, text);
 }
@@ -1991,18 +2025,19 @@ static void refresh_imu(lv_timer_t *timer)
 {
     (void)timer;
     if (!s_screen_on || !s_imu_enabled) return;
-    if (s_current == s_attitude) {
+    bool instrument = s_current == s_instrument;
+    if (instrument || s_current == s_attitude) {
         board_imu_attitude_t angles = {0};
         bool valid = board_imu_get_attitude(&angles);
-        show_attitude_angle(s_pitch_value, valid, angles.pitch_deg);
-        show_attitude_angle(s_roll_value, valid && angles.roll_valid, angles.roll_deg);
+        show_attitude_angle(instrument ? s_instrument_values[0] : s_pitch_value, valid, angles.pitch_deg);
+        show_attitude_angle(instrument ? s_instrument_values[1] : s_roll_value, valid && angles.roll_valid, angles.roll_deg);
         bool yaw_valid = valid && angles.roll_valid && isfinite(angles.yaw_deg);
-        show_attitude_angle(s_yaw_value, yaw_valid, angles.yaw_deg);
-        lv_obj_set_flag(s_zero_yaw_button, LV_OBJ_FLAG_HIDDEN, !yaw_valid);
+        show_attitude_angle(instrument ? s_instrument_values[2] : s_yaw_value, yaw_valid, angles.yaw_deg);
+        if (!instrument) lv_obj_set_flag(s_zero_yaw_button, LV_OBJ_FLAG_HIDDEN, !yaw_valid);
         const char *notice = "";
         if (valid && !angles.roll_valid) notice = ui_tr("横滚与偏航无定义");
         else if (!yaw_valid) notice = ui_tr("等待传感器数据");
-        show_imu_value(s_attitude_notice, notice);
+        show_imu_value(instrument ? s_instrument_notice : s_attitude_notice, notice);
         return;
     }
     if (s_current != s_imu && s_current != s_imu_cal) return;
@@ -2027,11 +2062,23 @@ static void refresh_imu(lv_timer_t *timer)
 
 static void sync_imu_sampling(void)
 {
+    s_instrument_taps.tracking = false;
+    s_instrument_taps.pending = false;
+    bool showing_angles = s_current == s_attitude || s_current == s_instrument;
     bool visible = s_imu_enabled && s_screen_on &&
-                   (s_current == s_imu || s_current == s_imu_cal || s_current == s_attitude);
+                   (s_current == s_imu || s_current == s_imu_cal || showing_angles);
     if (!visible || s_current != s_imu_cal) cal_menu(NULL);
     if (visible && s_current == s_attitude) board_imu_zero_yaw();
     board_imu_set_active(visible);
+    if (visible && showing_angles) {
+        refresh_horizon(NULL);
+        lv_timer_reset(s_horizon_timer);
+        lv_timer_resume(s_horizon_timer);
+    } else {
+        lv_timer_pause(s_horizon_timer);
+        attitude_dial_update(NULL);
+        lv_obj_add_flag(s_horizon_line, LV_OBJ_FLAG_HIDDEN);
+    }
     if (visible) refresh_imu(NULL);
 }
 
@@ -2099,6 +2146,124 @@ static lv_obj_t *make_imu_screen(void)
     return screen;
 }
 
+static void make_horizon(lv_obj_t *parent)
+{
+    lv_obj_t *dial = lv_obj_create(parent);
+    lv_obj_remove_style_all(dial);
+    lv_obj_set_size(dial, HORIZON_SIZE, HORIZON_SIZE);
+    lv_obj_align(dial, LV_ALIGN_TOP_MID, -84, 76);
+    lv_obj_set_style_radius(dial, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_bg_color(dial, color(COLOR_SURFACE), 0);
+    lv_obj_set_style_bg_opa(dial, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(dial, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+
+    s_horizon_line = lv_line_create(dial);
+    lv_obj_set_size(s_horizon_line, HORIZON_SIZE, HORIZON_SIZE);
+    lv_obj_set_style_line_width(s_horizon_line, 3, 0);
+    lv_obj_set_style_line_color(s_horizon_line, color(COLOR_CYAN), 0);
+    lv_line_set_points_mutable(s_horizon_line, s_horizon_points, 5);
+    lv_obj_add_flag(s_horizon_line, LV_OBJ_FLAG_HIDDEN);
+    s_horizon_timer = lv_timer_create(refresh_horizon, 40, NULL);
+    lv_timer_pause(s_horizon_timer);
+
+    const int center = HORIZON_CENTER;
+    static const lv_point_precise_t reference[] = {{0, 0}, {10, 0}, {15, 5}, {20, 0}, {30, 0}};
+    lv_obj_t *mark = lv_line_create(dial);
+    lv_obj_set_pos(mark, center - 15, center);
+    lv_obj_set_style_line_width(mark, 3, 0);
+    lv_obj_set_style_line_color(mark, color(COLOR_ORANGE), 0);
+    lv_line_set_points(mark, reference, 5);
+    lv_obj_align(make_label(parent, ui_tr("地平线"), &s_ui_font, COLOR_MUTED),
+                 LV_ALIGN_TOP_MID, -84, 232);
+}
+
+static bool points_within(lv_point_t a, lv_point_t b, int radius)
+{
+    int dx = a.x - b.x, dy = a.y - b.y;
+    return dx * dx + dy * dy <= radius * radius;
+}
+
+static void instrument_touch(lv_event_t *event)
+{
+    lv_event_code_t code = lv_event_get_code(event);
+    if (code == LV_EVENT_GESTURE || code == LV_EVENT_PRESS_LOST || code == LV_EVENT_LONG_PRESSED) {
+        s_instrument_taps.tracking = false;
+        s_instrument_taps.pending = false;
+        return;
+    }
+    if (code != LV_EVENT_PRESSED && code != LV_EVENT_PRESSING && code != LV_EVENT_SHORT_CLICKED) return;
+    lv_indev_t *input = lv_indev_active();
+    if (!input || lv_indev_get_type(input) != LV_INDEV_TYPE_POINTER) return;
+    lv_point_t pt;
+    lv_indev_get_point(input, &pt);
+    if (s_current != s_instrument || !s_imu_enabled || !s_screen_on || s_wake_touch_in_progress ||
+        s_screen_saver_active || !points_within(pt, (lv_point_t){SCREEN_SIZE/2, SCREEN_SIZE/2}, SCREEN_SIZE/2)) {
+        s_instrument_taps.tracking = false;
+        s_instrument_taps.pending = false;
+        return;
+    }
+    if (code == LV_EVENT_PRESSED) {
+        s_instrument_taps.down = pt;
+        s_instrument_taps.pressed_at = lv_tick_get();
+        s_instrument_taps.tracking = true;
+        return;
+    }
+    if (!s_instrument_taps.tracking) return;
+    if (!points_within(pt, s_instrument_taps.down, 12) || lv_tick_elaps(s_instrument_taps.pressed_at) > 220) {
+        s_instrument_taps.tracking = false;
+        s_instrument_taps.pending = false;
+        return;
+    }
+    if (code != LV_EVENT_SHORT_CLICKED) return;
+    s_instrument_taps.tracking = false;
+    board_imu_attitude_t angles;
+    if (!board_imu_get_attitude(&angles) || !angles.roll_valid || !isfinite(angles.yaw_deg)) {
+        s_instrument_taps.pending = false;
+        return;
+    }
+    if (s_instrument_taps.pending && lv_tick_elaps(s_instrument_taps.released_at) <= 320 &&
+        points_within(pt, s_instrument_taps.previous, 26)) {
+        s_instrument_taps.pending = false;
+        board_imu_zero_yaw();
+        refresh_imu(NULL);
+        return;
+    }
+    s_instrument_taps.previous = pt;
+    s_instrument_taps.released_at = lv_tick_get();
+    s_instrument_taps.pending = true;
+}
+
+static lv_obj_t *instrument_readout(const char *name, int x, int y, int width)
+{
+    lv_obj_t *box = lv_obj_create(s_instrument);
+    lv_obj_remove_style_all(box);
+    lv_obj_remove_flag(box, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_size(box, width, 63);
+    lv_obj_align(box, LV_ALIGN_TOP_MID, x, y);
+    lv_obj_set_style_radius(box, 7, 0);
+    lv_obj_set_style_bg_color(box, color(0x111F2A), 0);
+    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(box, 1, 0);
+    lv_obj_set_style_border_color(box, color(0x849DA8), 0);
+    lv_obj_t *caption = make_label(box, ui_tr(name), &s_ui_font, 0xBFD5DF);
+    lv_obj_align(caption, LV_ALIGN_TOP_MID, 0, 3);
+    lv_obj_t *value = make_label(box, "--", &lv_font_montserrat_28, COLOR_TEXT);
+    lv_obj_align(value, LV_ALIGN_TOP_MID, 0, 25);
+    return value;
+}
+
+static void build_instrument(void)
+{
+    s_instrument = make_imu_screen();
+    attitude_dial_create(s_instrument);
+    s_instrument_values[0] = instrument_readout("俯仰角", -114, 308, 111);
+    s_instrument_values[1] = instrument_readout("横滚角", 114, 308, 111);
+    s_instrument_values[2] = instrument_readout("相对偏航角", 0, 377, 140);
+    s_instrument_notice = make_label(s_instrument, "", &s_ui_font, COLOR_WARNING);
+    lv_obj_align(s_instrument_notice, LV_ALIGN_TOP_MID, 0, 96);
+    lv_obj_add_event_cb(s_instrument, instrument_touch, LV_EVENT_ALL, NULL);
+}
+
 static void build_imu(void)
 {
     s_imu = make_imu_screen();
@@ -2124,19 +2289,22 @@ static void build_imu(void)
     lv_obj_align(s_imu_waiting, LV_ALIGN_TOP_MID, 0, 276);
     make_imu_button(safe, "校准", 124, -68, 308, s_imu_cal);
     make_imu_button(safe, "姿态角", 124, 68, 308, s_attitude);
+    build_instrument();
+    make_imu_button(s_imu, "姿态仪", 140, 0, 18, s_instrument);
     make_page_dots(s_imu, IMU_PAGE);
 
     safe = make_safe(s_attitude);
     make_centered_title(safe, ui_tr("姿态角"), &s_ui_font, 240, 282, 0, 16);
-    lv_obj_align(make_label(safe, ui_tr("俯仰角"), &s_ui_font, COLOR_BLUE), LV_ALIGN_TOP_MID, 0, 58);
+    make_horizon(safe);
+    lv_obj_align(make_label(safe, ui_tr("俯仰角"), &s_ui_font, COLOR_BLUE), LV_ALIGN_TOP_MID, 84, 58);
     s_pitch_value = make_label(safe, "--", &lv_font_montserrat_32, COLOR_TEXT);
-    lv_obj_align(s_pitch_value, LV_ALIGN_TOP_MID, 0, 82);
-    lv_obj_align(make_label(safe, ui_tr("横滚角"), &s_ui_font, COLOR_ORANGE), LV_ALIGN_TOP_MID, 0, 134);
+    lv_obj_align(s_pitch_value, LV_ALIGN_TOP_MID, 84, 82);
+    lv_obj_align(make_label(safe, ui_tr("横滚角"), &s_ui_font, COLOR_ORANGE), LV_ALIGN_TOP_MID, 84, 134);
     s_roll_value = make_label(safe, "--", &lv_font_montserrat_32, COLOR_TEXT);
-    lv_obj_align(s_roll_value, LV_ALIGN_TOP_MID, 0, 158);
-    lv_obj_align(make_label(safe, ui_tr("相对偏航角"), &s_ui_font, COLOR_CYAN), LV_ALIGN_TOP_MID, 0, 210);
+    lv_obj_align(s_roll_value, LV_ALIGN_TOP_MID, 84, 158);
+    lv_obj_align(make_label(safe, ui_tr("相对偏航角"), &s_ui_font, COLOR_CYAN), LV_ALIGN_TOP_MID, 84, 210);
     s_yaw_value = make_label(safe, "--", &lv_font_montserrat_32, COLOR_TEXT);
-    lv_obj_align(s_yaw_value, LV_ALIGN_TOP_MID, 0, 234);
+    lv_obj_align(s_yaw_value, LV_ALIGN_TOP_MID, 84, 234);
     s_zero_yaw_button = make_imu_button(safe, "偏航归零", 162, 0, 278, NULL);
     lv_obj_add_flag(s_zero_yaw_button, LV_OBJ_FLAG_HIDDEN);
     s_attitude_notice = make_label(safe, "", &s_ui_font, COLOR_MUTED);
@@ -2424,9 +2592,10 @@ static void update_snapshot(const codex_snapshot_t *snapshot)
     }
     s_snapshot = *snapshot;
     update_imu_setting(snapshot);
-    if (snapshot->docked_rotation_tenths >= DISPLAY_ANGLE_MIN_TENTHS &&
-        snapshot->docked_rotation_tenths <= DISPLAY_ANGLE_MAX_TENTHS &&
-        (snapshot->docked_rotation_tenths != s_display_angle_tenths ||
+    const int16_t angle = snapshot->source_online && snapshot->docked_rotation_configured
+        ? snapshot->docked_rotation_tenths : s_display_angle_tenths;
+    if (angle >= DISPLAY_ANGLE_MIN_TENTHS && angle <= DISPLAY_ANGLE_MAX_TENTHS &&
+        (angle != s_display_angle_tenths ||
          snapshot->screen_off_timeout_seconds != s_screen_off_timeout_seconds ||
          snapshot->sleep_timeout_seconds != s_sleep_timeout_seconds ||
          snapshot->charging_screen_off_timeout_seconds != s_charging_screen_off_timeout_seconds ||
@@ -2439,7 +2608,7 @@ static void update_snapshot(const codex_snapshot_t *snapshot)
             snapshot->charging_screen_off_timeout_seconds != s_charging_screen_off_timeout_seconds ||
             snapshot->charging_sleep_timeout_seconds != s_charging_sleep_timeout_seconds;
         const bool screen_off_page_changed = snapshot->screen_off_page != s_screen_off_page;
-        s_display_angle_tenths = snapshot->docked_rotation_tenths;
+        s_display_angle_tenths = angle;
         s_screen_off_timeout_seconds = snapshot->screen_off_timeout_seconds;
         s_sleep_timeout_seconds = snapshot->sleep_timeout_seconds;
         s_charging_screen_off_timeout_seconds = snapshot->charging_screen_off_timeout_seconds;
