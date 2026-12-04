@@ -8,6 +8,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 
+#define DISPLAY_ANGLE_DEFAULT_TENTHS 900
+
 typedef enum {
     CODEX_STATUS_WORKING = 0,
     CODEX_STATUS_WAITING,
@@ -96,6 +98,7 @@ typedef struct {
     bool dotii_state_assigned;
     uint32_t display_revision;
     int16_t docked_rotation_tenths;
+    bool docked_rotation_configured;
     uint32_t screen_off_timeout_seconds;
     uint32_t sleep_timeout_seconds;
     uint32_t charging_screen_off_timeout_seconds;

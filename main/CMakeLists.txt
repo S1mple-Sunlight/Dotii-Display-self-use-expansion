@@ -10,6 +10,8 @@ idf_component_register(
         "board_input.c"
         "board_imu.c"
         "imu_attitude.c"
+        "attitude_horizon.c"
+        "attitude_dial.c"
         "imu_calibration.c"
         "state_ui.c"
         "generated/ui_font_detail_20.c"

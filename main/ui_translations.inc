@@ -104,6 +104,8 @@
 {"六轴传感器", "Motion sensor"},
 {"姿态角", "Attitude"},
 {"相对偏航角", "Relative yaw"},
+{"地平线", "Horizon"},
+{"姿态仪", "Attitude dial"},
 {"偏航归零", "Zero yaw"},
 {"俯仰角", "Pitch"},
 {"横滚角", "Roll"},

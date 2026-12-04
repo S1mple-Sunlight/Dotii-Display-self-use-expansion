@@ -122,7 +122,7 @@ void app_state_make_preview(codex_snapshot_t *snapshot)
     snapshot->bambu_configured = true;
     snapshot->bambu_connected = true;
     snapshot->bambu_commandable = true;
-    snapshot->docked_rotation_tenths = 840;
+    snapshot->docked_rotation_tenths = DISPLAY_ANGLE_DEFAULT_TENTHS;
     snapshot->screen_off_timeout_seconds = 60;
     snapshot->sleep_timeout_seconds = 300;
     snapshot->charging_screen_off_timeout_seconds = 60;

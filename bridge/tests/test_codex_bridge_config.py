@@ -225,6 +225,19 @@ class CodexUiConfigTests(unittest.TestCase):
         self.assertEqual(validate_display_config(None)["codex_ui"], "classic")
         self.assertEqual(validate_display_config({"codex_ui": "dual_limit"})["codex_ui"], "dual_limit")
 
+    def test_display_angle_defaults_to_90_and_preserves_saved_angles(self) -> None:
+        for payload in (None, {}):
+            config = validate_display_config(payload)
+            self.assertEqual(config["docked_rotation_tenths"], 900)
+            self.assertFalse(config["docked_rotation_configured"])
+        config.update(codex_ui="dual_limit", revision=1)
+        self.assertFalse(validate_display_config(config)["docked_rotation_configured"])
+        for angle in (800, 840, 937, 1000):
+            config = {"docked_rotation_tenths": angle, "revision": 1}
+            validated = validate_display_config(config)
+            self.assertEqual(validated["docked_rotation_tenths"], angle)
+            self.assertTrue(validated["docked_rotation_configured"])
+
     def test_display_config_rejects_unknown_codex_ui(self) -> None:
         with self.assertRaises(ValueError):
             validate_display_config({"codex_ui": "replace-classic"})

@@ -38,10 +38,14 @@ class ImuCalibrationTests(unittest.TestCase):
 
     def test_flash_bundle_contains_attitude_page(self):
         image = (MAIN.parent / "firmware" / "state_display.bin").read_bytes()
-        for caption in ("姿态角", "俯仰角", "横滚角", "相对偏航角", "偏航归零", "横滚与偏航无定义"):
+        for caption in ("姿态角", "姿态仪", "地平线", "俯仰角", "横滚角", "相对偏航角", "偏航归零", "横滚与偏航无定义"):
             with self.subTest(caption=caption):
                 self.assertGreaterEqual(image.find(caption.encode("utf-8") + b"\0"), 0)
 
     @unittest.skipUnless(COMPILER, "host C compiler required")
     def test_pitch_roll_mount_tracking_and_recovery(self):
         run_imu_fixture(TESTS / "imu_attitude_fixture" / "test.c", "imu_attitude")
+
+    @unittest.skipUnless(COMPILER, "host C compiler required")
+    def test_horizon_projection(self):
+        run_imu_fixture(TESTS / "imu_attitude_fixture" / "horizon.c", "attitude_horizon")

@@ -572,7 +572,7 @@ static void copy_dotii_state(cJSON *root, codex_snapshot_t *snapshot)
 static void copy_display_config(cJSON *root, codex_snapshot_t *snapshot)
 {
     snapshot->codex_ui_dual_limit = false;
-    snapshot->docked_rotation_tenths = 840;
+    snapshot->docked_rotation_tenths = DISPLAY_ANGLE_DEFAULT_TENTHS;
     snapshot->screen_off_timeout_seconds = 60;
     snapshot->sleep_timeout_seconds = 300;
     snapshot->charging_screen_off_timeout_seconds = 60;
@@ -597,6 +597,15 @@ static void copy_display_config(cJSON *root, codex_snapshot_t *snapshot)
     }
     if (cJSON_IsNumber(angle) && angle->valueint >= 800 && angle->valueint <= 1000) {
         snapshot->docked_rotation_tenths = (int16_t)angle->valueint;
+        cJSON *configured = cJSON_GetObjectItemCaseSensitive(display, "docked_rotation_configured");
+        if (configured) {
+            snapshot->docked_rotation_configured = cJSON_IsTrue(configured);
+        } else {
+            /* Legacy centers publish their factory angle even before the first
+               save (revision zero). Honor saved settings and unversioned angles. */
+            snapshot->docked_rotation_configured = !revision || snapshot->display_revision > 0 ||
+                (angle->valueint != 840 && angle->valueint != DISPLAY_ANGLE_DEFAULT_TENTHS);
+        }
     }
     if (cJSON_IsNumber(screen_off_timeout) && screen_off_timeout->valuedouble >= 0 &&
         screen_off_timeout->valuedouble <= 86400) {
