@@ -197,6 +197,25 @@ static inline uint16_t lcd_transform_sample_bilinear(int32_t source_x_fp, int32_
 
 static void lcd_transform_render_area(int x_start, int y_start, int width, int height)
 {
+    if (BSP_LCD_H_RES == BSP_LCD_V_RES && s_lcd_transform.angle_tenths == 900) {
+        /* Around (N-1)/2, inverse +90 degrees maps (x,y) to (y,N-1-x).
+           Read contiguous logical pixels from PSRAM and transpose into the DMA tile. */
+        assert((size_t)width * height <= (size_t)BSP_LCD_H_RES * LCD_TRANSFORM_TILE_SIZE);
+        for (int col = 0; col < width; ++col) {
+            const int x = x_start + col;
+            const uint16_t *src = s_lcd_transform.logical_fb +
+                                  (size_t)(BSP_LCD_H_RES - 1 - x) * BSP_LCD_H_RES + y_start;
+            const int dx = 2 * x - (BSP_LCD_H_RES - 1);
+            const int max_dy_squared = LCD_TRANSFORM_RADIUS2 - dx * dx;
+            for (int row = 0; row < height; ++row) {
+                const int dy = 2 * (y_start + row) - (BSP_LCD_V_RES - 1);
+                s_lcd_transform.dma_tile[(size_t)row * width + col] =
+                    dy * dy <= max_dy_squared ? lcd_rgb565_to_wire(src[row]) : 0;
+            }
+        }
+        return;
+    }
+
     const int32_t center_fp = LCD_TRANSFORM_CENTER_FP;
     const int32_t cos_q16 = s_lcd_transform.cos_q16;
     const int32_t sin_q16 = s_lcd_transform.sin_q16;
