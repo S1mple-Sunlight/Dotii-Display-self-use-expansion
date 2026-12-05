@@ -2,6 +2,7 @@
 #include "state_ui.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <math.h>
 #include <string.h>
 #include <time.h>
@@ -84,10 +85,11 @@ static bool s_imu_setting_saved;
 static lv_obj_t *s_imu_cal;
 static lv_obj_t *s_attitude;
 static lv_obj_t *s_instrument, *s_instrument_values[3], *s_instrument_notice;
+static lv_timer_t *s_instrument_numbers;
 static struct {
     lv_point_t down, previous;
     uint32_t pressed_at, released_at;
-    bool tracking, pending;
+    bool tracking, pending, swipe_tracking;
 } s_instrument_taps;
 static lv_obj_t *s_pitch_value, *s_roll_value, *s_yaw_value, *s_attitude_notice;
 static lv_obj_t *s_zero_yaw_button;
@@ -2023,9 +2025,12 @@ static void show_attitude_angle(lv_obj_t *label, bool valid, float degrees)
 
 static void refresh_imu(lv_timer_t *timer)
 {
-    (void)timer;
     if (!s_screen_on || !s_imu_enabled) return;
     bool instrument = s_current == s_instrument;
+    if (timer && instrument) {
+        if (timer != s_instrument_numbers) return;
+        lv_timer_set_period(timer, 200);
+    }
     if (instrument || s_current == s_attitude) {
         board_imu_attitude_t angles = {0};
         bool valid = board_imu_get_attitude(&angles);
@@ -2064,6 +2069,7 @@ static void sync_imu_sampling(void)
 {
     s_instrument_taps.tracking = false;
     s_instrument_taps.pending = false;
+    s_instrument_taps.swipe_tracking = false;
     bool showing_angles = s_current == s_attitude || s_current == s_instrument;
     bool visible = s_imu_enabled && s_screen_on &&
                    (s_current == s_imu || s_current == s_imu_cal || showing_angles);
@@ -2078,6 +2084,15 @@ static void sync_imu_sampling(void)
         lv_timer_pause(s_horizon_timer);
         attitude_dial_update(NULL);
         lv_obj_add_flag(s_horizon_line, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (visible && s_current == s_instrument) {
+        /* Offset readouts from 40 ms geometry ticks. The BSP combines every
+           dirty area in one LVGL refresh into a single physical rectangle. */
+        lv_timer_set_period(s_instrument_numbers, 180);
+        lv_timer_reset(s_instrument_numbers);
+        lv_timer_resume(s_instrument_numbers);
+    } else {
+        lv_timer_pause(s_instrument_numbers);
     }
     if (visible) refresh_imu(NULL);
 }
@@ -2189,9 +2204,11 @@ static void instrument_touch(lv_event_t *event)
     if (code == LV_EVENT_GESTURE || code == LV_EVENT_PRESS_LOST || code == LV_EVENT_LONG_PRESSED) {
         s_instrument_taps.tracking = false;
         s_instrument_taps.pending = false;
+        s_instrument_taps.swipe_tracking = false;
         return;
     }
-    if (code != LV_EVENT_PRESSED && code != LV_EVENT_PRESSING && code != LV_EVENT_SHORT_CLICKED) return;
+    if (code != LV_EVENT_PRESSED && code != LV_EVENT_PRESSING &&
+        code != LV_EVENT_RELEASED && code != LV_EVENT_SHORT_CLICKED) return;
     lv_indev_t *input = lv_indev_active();
     if (!input || lv_indev_get_type(input) != LV_INDEV_TYPE_POINTER) return;
     lv_point_t pt;
@@ -2200,15 +2217,31 @@ static void instrument_touch(lv_event_t *event)
         s_screen_saver_active || !points_within(pt, (lv_point_t){SCREEN_SIZE/2, SCREEN_SIZE/2}, SCREEN_SIZE/2)) {
         s_instrument_taps.tracking = false;
         s_instrument_taps.pending = false;
+        s_instrument_taps.swipe_tracking = false;
         return;
     }
     if (code == LV_EVENT_PRESSED) {
         s_instrument_taps.down = pt;
         s_instrument_taps.pressed_at = lv_tick_get();
         s_instrument_taps.tracking = true;
+        s_instrument_taps.swipe_tracking = true;
         return;
     }
-    if (!s_instrument_taps.tracking) return;
+    /* Identical touch polls can reset LVGL's velocity-based gesture sum.
+       Keep a displacement fallback local to this page, alongside native swipes. */
+    if (s_instrument_taps.swipe_tracking) {
+        int dx = pt.x - s_instrument_taps.down.x;
+        int dy = pt.y - s_instrument_taps.down.y;
+        if (dy > 44 || dy < -44 || dx < -18 || lv_tick_elaps(s_instrument_taps.pressed_at) > 800) {
+            s_instrument_taps.swipe_tracking = false;
+        } else if (dx >= 72 && dx >= 2 * abs(dy)) {
+            if (code == LV_EVENT_PRESSING) lv_indev_wait_release(input);
+            return_from_current();
+            return;
+        }
+        if (code == LV_EVENT_RELEASED) s_instrument_taps.swipe_tracking = false;
+    }
+    if (code == LV_EVENT_RELEASED || !s_instrument_taps.tracking) return;
     if (!points_within(pt, s_instrument_taps.down, 12) || lv_tick_elaps(s_instrument_taps.pressed_at) > 220) {
         s_instrument_taps.tracking = false;
         s_instrument_taps.pending = false;
@@ -2233,22 +2266,12 @@ static void instrument_touch(lv_event_t *event)
     s_instrument_taps.pending = true;
 }
 
-static lv_obj_t *instrument_readout(const char *name, int x, int y, int width)
+static lv_obj_t *instrument_readout(const char *name, int x, int y)
 {
-    lv_obj_t *box = lv_obj_create(s_instrument);
-    lv_obj_remove_style_all(box);
-    lv_obj_remove_flag(box, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_set_size(box, width, 63);
-    lv_obj_align(box, LV_ALIGN_TOP_MID, x, y);
-    lv_obj_set_style_radius(box, 7, 0);
-    lv_obj_set_style_bg_color(box, color(0x111F2A), 0);
-    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_width(box, 1, 0);
-    lv_obj_set_style_border_color(box, color(0x849DA8), 0);
-    lv_obj_t *caption = make_label(box, ui_tr(name), &s_ui_font, 0xBFD5DF);
-    lv_obj_align(caption, LV_ALIGN_TOP_MID, 0, 3);
-    lv_obj_t *value = make_label(box, "--", &lv_font_montserrat_28, COLOR_TEXT);
-    lv_obj_align(value, LV_ALIGN_TOP_MID, 0, 25);
+    lv_obj_t *caption = make_label(s_instrument, ui_tr(name), &s_ui_font, 0xBFD0DA);
+    lv_obj_align(caption, LV_ALIGN_TOP_MID, x, y);
+    lv_obj_t *value = make_label(s_instrument, "--", &lv_font_montserrat_22, COLOR_TEXT);
+    lv_obj_align(value, LV_ALIGN_TOP_MID, x, y + 24);
     return value;
 }
 
@@ -2256,11 +2279,13 @@ static void build_instrument(void)
 {
     s_instrument = make_imu_screen();
     attitude_dial_create(s_instrument);
-    s_instrument_values[0] = instrument_readout("俯仰角", -114, 308, 111);
-    s_instrument_values[1] = instrument_readout("横滚角", 114, 308, 111);
-    s_instrument_values[2] = instrument_readout("相对偏航角", 0, 377, 140);
+    s_instrument_numbers = lv_timer_create(refresh_imu, 200, NULL);
+    lv_timer_pause(s_instrument_numbers);
+    s_instrument_values[0] = instrument_readout("俯仰角", -97, 372);
+    s_instrument_values[1] = instrument_readout("横滚角", 97, 372);
+    s_instrument_values[2] = instrument_readout("相对偏航角", 0, 392);
     s_instrument_notice = make_label(s_instrument, "", &s_ui_font, COLOR_WARNING);
-    lv_obj_align(s_instrument_notice, LV_ALIGN_TOP_MID, 0, 96);
+    lv_obj_align(s_instrument_notice, LV_ALIGN_TOP_MID, 0, 114);
     lv_obj_add_event_cb(s_instrument, instrument_touch, LV_EVENT_ALL, NULL);
 }
 
